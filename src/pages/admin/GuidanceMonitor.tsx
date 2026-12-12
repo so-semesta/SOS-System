@@ -19,6 +19,7 @@ import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsToolti
 import { format } from 'date-fns';
 import { isRawId, getFriendlyDisplayName } from '../../lib/utils';
 import { AdminReminderBroadcastDialog } from '../../components/reminders/AdminReminderBroadcastDialog';
+import { GuidanceRecapPanel } from '../../components/features/guidance/GuidanceRecapPanel';
 import {
   DailyStatusResponse,
   formatWibTime,
@@ -60,6 +61,7 @@ export function GuidanceMonitor() {
   const [showAllLogs, setShowAllLogs] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [dailyStatus, setDailyStatus] = useState<DailyStatusResponse | null>(null);
+  const [viewMode, setViewMode] = useState<'DAILY' | 'RECAP'>('DAILY');
 
   // Role segregation & Sortir
   const initialRoleFilter = userRole === UserRole.ADMIN_STUDENT ? 'STUDENT' : 'SOS';
@@ -112,9 +114,9 @@ export function GuidanceMonitor() {
             userId: docSnap.id,
             fullName: cleanName,
             email: profile?.activeEmail || profile?.semestaEmail || uData.email || '',
-            osnField: profile?.osnField || '',
+            osnField: profile?.osnField || uData.osnField || uData.field || '',
             role: uRole,
-            grade: profile?.grade || 'Active'
+            grade: profile?.grade || uData.grade || 'Active'
           });
         });
       }
@@ -223,6 +225,15 @@ export function GuidanceMonitor() {
     return matchesSearch && matchesStudent;
   });
 
+  const studentSessionCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    logs.forEach((l) => {
+      if (!l.studentId) return;
+      map.set(l.studentId, (map.get(l.studentId) || 0) + 1);
+    });
+    return map;
+  }, [logs]);
+
   const handleExportCSV = () => {
     if (filteredLogs.length === 0) {
       toast.error('Tidak ada data untuk diekspor');
@@ -230,8 +241,8 @@ export function GuidanceMonitor() {
     }
 
     const headers = isManagement 
-      ? ['Tanggal', 'Nama Siswa', 'Mata Pelajaran', 'Progress Akademik', 'Kondisi Psikologis', 'Catatan Private', 'Jam Belajar', 'Jml Soal', 'Jml Halaman']
-      : ['Tanggal', 'Nama Siswa', 'Mata Pelajaran', 'Progress Akademik'];
+      ? ['Tanggal', 'Nama Siswa', 'Sesi Diisi', 'Mata Pelajaran', 'Progress Akademik', 'Kondisi Psikologis', 'Catatan Private', 'Jam Belajar', 'Jml Soal', 'Jml Halaman']
+      : ['Tanggal', 'Nama Siswa', 'Sesi Diisi', 'Mata Pelajaran', 'Progress Akademik'];
 
     const formatField = (val: any) => {
       if (val === null || val === undefined) return '""';
@@ -245,9 +256,11 @@ export function GuidanceMonitor() {
         undefined,
         'Siswa'
       );
+      const totalSessions = studentSessionCounts.get(l.studentId) || 1;
       const baseFields = [
         formatField(new Date(l.date).toLocaleDateString('id-ID')),
         formatField(studentName),
+        formatField(totalSessions),
         formatField(l.academicSubject),
         formatField(l.studyProgress)
       ];
@@ -394,41 +407,83 @@ export function GuidanceMonitor() {
             />
           )}
 
-          {!isRoleLocked ? (
-            <Select value={roleFilter} onValueChange={setRoleFilter}>
-              <SelectTrigger className="w-full sm:w-[180px]">
-                <SelectValue placeholder="Sortir Role Siswa">
-                  {roleFilter === 'SOS' ? 'Hanya Siswa SOS (Default)' : roleFilter === 'STUDENT' ? 'Hanya Siswa Reguler' : 'Semua Siswa'}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="SOS">Hanya Siswa SOS (Default)</SelectItem>
-                <SelectItem value="ALL">Semua Siswa</SelectItem>
-                <SelectItem value="STUDENT">Hanya Siswa Reguler</SelectItem>
-              </SelectContent>
-            </Select>
-          ) : (
-            <Badge className={userRole === UserRole.ADMIN_SOS ? "bg-purple-100 text-purple-800 border-purple-200 py-1 px-3 text-xs" : "bg-blue-100 text-blue-800 border-blue-200 py-1 px-3 text-xs"}>
-              {userRole === UserRole.ADMIN_SOS ? "Admin SOS: Khusus Siswa SOS" : "Admin Siswa: Khusus Siswa Reguler"}
-            </Badge>
-          )}
+          {viewMode === 'DAILY' && (
+            <>
+              {!isRoleLocked ? (
+                <Select value={roleFilter} onValueChange={setRoleFilter}>
+                  <SelectTrigger className="w-full sm:w-[180px]">
+                    <SelectValue placeholder="Sortir Role Siswa">
+                      {roleFilter === 'SOS' ? 'Hanya Siswa SOS (Default)' : roleFilter === 'STUDENT' ? 'Hanya Siswa Reguler' : 'Semua Siswa'}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="SOS">Hanya Siswa SOS (Default)</SelectItem>
+                    <SelectItem value="ALL">Semua Siswa</SelectItem>
+                    <SelectItem value="STUDENT">Hanya Siswa Reguler</SelectItem>
+                  </SelectContent>
+                </Select>
+              ) : (
+                <Badge className={userRole === UserRole.ADMIN_SOS ? "bg-purple-100 text-purple-800 border-purple-200 py-1 px-3 text-xs" : "bg-blue-100 text-blue-800 border-blue-200 py-1 px-3 text-xs"}>
+                  {userRole === UserRole.ADMIN_SOS ? "Admin SOS: Khusus Siswa SOS" : "Admin Siswa: Khusus Siswa Reguler"}
+                </Badge>
+              )}
 
-          <div className="relative w-full sm:w-56">
-            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-            <Input
-              type="search"
-              placeholder="Cari siswa atau materi..."
-              className="pl-8"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-          <Button variant="outline" onClick={handleExportCSV}>
-            <Download className="w-4 h-4 mr-2" />
-            Ekspor CSV
-          </Button>
+              <div className="relative w-full sm:w-56">
+                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  type="search"
+                  placeholder="Cari siswa atau materi..."
+                  className="pl-8"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <Button variant="outline" onClick={handleExportCSV}>
+                <Download className="w-4 h-4 mr-2" />
+                Ekspor CSV
+              </Button>
+            </>
+          )}
         </div>
       </div>
+
+      {/* Mode Switcher: Monitoring Harian vs Recap Guidance */}
+      <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800">
+        <button
+          type="button"
+          onClick={() => setViewMode('DAILY')}
+          className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            viewMode === 'DAILY'
+              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+          }`}
+        >
+          Monitoring Harian
+        </button>
+        <button
+          type="button"
+          onClick={() => setViewMode('RECAP')}
+          className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            viewMode === 'RECAP'
+              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+          }`}
+        >
+          Recap Guidance
+        </button>
+      </div>
+
+      {viewMode === 'RECAP' ? (
+        <GuidanceRecapPanel
+          students={students}
+          userRolesMap={userRolesMap}
+          userRole={userRole}
+          isRoleLocked={isRoleLocked}
+          roleFilter={roleFilter}
+          onRoleFilterChange={setRoleFilter}
+        />
+      ) : (
+        <>
 
       {canSendSosReminders && unsubmittedStudentsToday.length > 0 && (
         <div
@@ -574,6 +629,7 @@ export function GuidanceMonitor() {
               <TableHead>Tanggal</TableHead>
               <TableHead>Role</TableHead>
               <TableHead>Nama Siswa</TableHead>
+              <TableHead className="text-center" title="Total sesi guidance yang telah diisi siswa">Sesi Diisi</TableHead>
               <TableHead>Mata Pelajaran</TableHead>
               <TableHead className="w-1/3">Progress Akademik</TableHead>
               {isManagement && (
@@ -591,13 +647,13 @@ export function GuidanceMonitor() {
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={isManagement ? 11 : 5} className="h-24 text-center">
+                <TableCell colSpan={isManagement ? 12 : 6} className="h-24 text-center">
                   Memuat data monitoring...
                 </TableCell>
               </TableRow>
             ) : filteredLogs.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={isManagement ? 11 : 5} className="h-24 text-center text-muted-foreground">
+                <TableCell colSpan={isManagement ? 12 : 6} className="h-24 text-center text-muted-foreground">
                   Tidak ada data yang ditemukan pada kategori ini.
                 </TableCell>
               </TableRow>
@@ -620,6 +676,9 @@ export function GuidanceMonitor() {
                       undefined,
                       'Siswa'
                     )}
+                  </TableCell>
+                  <TableCell className="text-center font-mono text-sm font-semibold tabular-nums text-indigo-700 dark:text-indigo-400" title="Total sesi guidance yang telah diisi siswa">
+                    {studentSessionCounts.get(log.studentId) || 1}x
                   </TableCell>
                   <TableCell>{log.academicSubject}</TableCell>
                   <TableCell className="text-sm">
@@ -683,6 +742,8 @@ export function GuidanceMonitor() {
         onConfirm={confirmDelete}
         isLoading={isDeleting}
       />
+        </>
+      )}
     </div>
   );
 }

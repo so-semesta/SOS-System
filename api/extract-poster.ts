@@ -28,9 +28,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       process.env.GOOGLE_API_KEY,
     ].filter(Boolean).map(k => k!.trim());
 
-    const apiKey = candidateKeys.find(k => k.startsWith("AQ")) || candidateKeys[0];
+    const uniqueKeys = Array.from(new Set(candidateKeys));
 
-    if (!apiKey) {
+    if (uniqueKeys.length === 0) {
       return res.status(500).json({ error: "GEMINI_API_KEY is not configured in the environment variables." });
     }
 
@@ -39,63 +39,79 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       cleanBase64 = base64Data.split(",")[1];
     }
 
-    const ai = new GoogleGenAI({ 
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        }
-      }
-    });
-    const prompt = "Ekstrak informasi kompetisi/lomba dari poster ini. Balas HANYA dengan JSON mentah. Tanpa backticks, tanpa format markdown (```json). Langsung mulai dengan tanda { dan akhiri dengan }.";
-    
-    const aiResponse = await ai.models.generateContent({
-      model: "gemini-3.8-flash",
-      contents: {
-        parts: [
-          { inlineData: { data: cleanBase64, mimeType: mimeType || "image/jpeg" } },
-          { text: prompt }
-        ]
-      },
-      config: {
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            title: { type: Type.STRING, description: "Nama kompetisi atau lomba" },
-            field: { 
-              type: Type.ARRAY, 
-              description: "Bidang/mata pelajaran lomba. Pilih SATU ATAU LEBIH dari daftar berikut yang paling sesuai: IPA, IPS, Matematika, Astronomi, Geografi, Fisika, Biologi, Kimia, Kebumian, Ekonomi, Informatika, Logika.", 
-              items: {
-                type: Type.STRING,
-                enum: ["IPA", "IPS", "Matematika", "Astronomi", "Geografi", "Fisika", "Biologi", "Kimia", "Kebumian", "Ekonomi", "Informatika", "Logika"]
-              }
-            },
-            type: { type: Type.STRING, description: "Apakah Daring, Luring, atau Hybrid?", enum: ["Daring", "Luring", "Hybrid"] },
-            registrationDeadline: { type: Type.STRING, description: "Batas waktu pendaftaran. Format: YYYY-MM-DD" },
-            fee: { type: Type.NUMBER, description: "Biaya pendaftaran dalam angka, jika gratis isi 0" },
-            location: { type: Type.STRING, description: "Lokasi lomba jika ada atau nama institusi penyelenggara" },
-            description: { type: Type.STRING, description: "Rangkuman singkat tentang lomba, syarat, dan ketentuan" },
-            rounds: {
-              type: Type.ARRAY,
-              description: "Jadwal/babak perlombaan (misal penyisihan, final)",
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  name: { type: Type.STRING, description: "Nama babak" },
-                  date: { type: Type.STRING, description: "Tanggal pelaksanaan babak ini. Format: YYYY-MM-DD" }
-                }
-              }
+    let lastError: any = null;
+    let parsedData: any = null;
+
+    for (const apiKey of uniqueKeys) {
+      try {
+        const ai = new GoogleGenAI({ 
+          apiKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
             }
+          }
+        });
+        const prompt = "Ekstrak informasi kompetisi/lomba dari poster ini. Balas HANYA dengan JSON mentah. Tanpa backticks, tanpa format markdown (```json). Langsung mulai dengan tanda { dan akhiri dengan }.";
+        
+        const aiResponse = await ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: {
+            parts: [
+              { inlineData: { data: cleanBase64, mimeType: mimeType || "image/jpeg" } },
+              { text: prompt }
+            ]
           },
-          required: ["title", "field", "type", "registrationDeadline", "fee", "rounds"]
-        }
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING, description: "Nama kompetisi atau lomba" },
+                field: { 
+                  type: Type.ARRAY, 
+                  description: "Bidang/mata pelajaran lomba. Pilih SATU ATAU LEBIH dari daftar berikut yang paling sesuai: IPA, IPS, Matematika, Astronomi, Geografi, Fisika, Biologi, Kimia, Kebumian, Ekonomi, Informatika, Logika.", 
+                  items: {
+                    type: Type.STRING,
+                    enum: ["IPA", "IPS", "Matematika", "Astronomi", "Geografi", "Fisika", "Biologi", "Kimia", "Kebumian", "Ekonomi", "Informatika", "Logika"]
+                  }
+                },
+                type: { type: Type.STRING, description: "Apakah Daring, Luring, atau Hybrid?", enum: ["Daring", "Luring", "Hybrid"] },
+                registrationDeadline: { type: Type.STRING, description: "Batas waktu pendaftaran. Format: YYYY-MM-DD" },
+                fee: { type: Type.NUMBER, description: "Biaya pendaftaran dalam angka, jika gratis isi 0" },
+                location: { type: Type.STRING, description: "Lokasi lomba jika ada atau nama institusi penyelenggara" },
+                guidebookUrl: { type: Type.STRING, description: "URL pendaftaran/guidebook jika tercantum di poster (opsional)" },
+                description: { type: Type.STRING, description: "Rangkuman singkat tentang lomba, syarat, dan ketentuan" },
+                rounds: {
+                  type: Type.ARRAY,
+                  description: "Jadwal/babak perlombaan (misal penyisihan, final)",
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      name: { type: Type.STRING, description: "Nama babak" },
+                      date: { type: Type.STRING, description: "Tanggal pelaksanaan babak ini. Format: YYYY-MM-DD" }
+                    }
+                  }
+                }
+              },
+              required: ["title", "field", "type", "registrationDeadline", "fee", "rounds"]
+            }
+          }
+        });
+        
+        const jsonText = aiResponse.text || "{}";
+        const cleanJsonString = jsonText.replace(/```json/gi, '').replace(/```/g, '').trim();
+        parsedData = JSON.parse(cleanJsonString);
+        break;
+      } catch (err: any) {
+        lastError = err;
+        console.warn(`[Vercel Gemini key ${apiKey.substring(0, 8)}... Notice]:`, err?.message?.substring(0, 120));
       }
-    });
-    
-    const jsonText = aiResponse.text || "{}";
-    const cleanJsonString = jsonText.replace(/```json/gi, '').replace(/```/g, '').trim();
-    const parsedData = JSON.parse(cleanJsonString);
+    }
+
+    if (!parsedData) {
+      throw lastError || new Error("Gagal mengekstrak poster dengan API Key yang tersedia.");
+    }
 
     return res.status(200).json(parsedData);
   } catch (err: any) {

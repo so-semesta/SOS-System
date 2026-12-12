@@ -40,3 +40,28 @@ export const getTodayGuidanceLogs = async (startOfDay: number, endOfDay: number)
   const snapshot = await getDocs(q);
   return snapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as Record<string, any>) }) as GuidanceLog);
 };
+
+export const getGuidanceLogsByDateRange = async (
+  startMs?: number,
+  endMs?: number
+): Promise<GuidanceLog[]> => {
+  if (
+    typeof startMs === 'number' &&
+    typeof endMs === 'number' &&
+    Number.isFinite(startMs) &&
+    Number.isFinite(endMs)
+  ) {
+    const q = query(
+      collection(db, 'guidanceLogs'),
+      where('date', '>=', startMs),
+      where('date', '<=', endMs)
+    );
+    const snapshot = await getDocs(q);
+    const logs = snapshot.docs.map(
+      (doc) => ({ id: doc.id, ...(doc.data() as Record<string, any>) }) as GuidanceLog
+    );
+    return logs.sort((a, b) => b.date - a.date);
+  }
+
+  return getAllGuidanceLogs();
+};

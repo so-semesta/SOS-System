@@ -19,7 +19,7 @@ const PREDEFINED_FIELDS = [
   'Fisika', 'Biologi', 'Kimia', 'Kebumian', 'Ekonomi', 
   'Informatika', 'Logika'
 ];
-import { Plus, Trash2, Wand2, Loader2, Image as ImageIcon, UploadCloud, Copy, Terminal, ClipboardPaste, Check, X } from 'lucide-react';
+import { Plus, Trash2, Wand2, Loader2, Image as ImageIcon, UploadCloud, Copy, Terminal, ClipboardPaste, Check, X, Link2, Sparkles, ChevronDown, ChevronUp, AlertCircle, ExternalLink } from 'lucide-react';
 import { useAuth } from "../../../context/AuthContext";
 import { emptyImagePlaceholder } from "../../../lib/assets";
 import { LOGO_BASE64 } from "../../../lib/constants";
@@ -59,6 +59,19 @@ export function CompetitionForm({ onSuccess, initialData }: { onSuccess: () => v
   const [manualPosterInput, setManualPosterInput] = useState('');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [copiedBase64, setCopiedBase64] = useState(false);
+
+  // Instagram auto-import states
+  const [instagramUrl, setInstagramUrl] = useState('');
+  const [instagramCaptionOverride, setInstagramCaptionOverride] = useState('');
+  const [showInstagramCaptionInput, setShowInstagramCaptionInput] = useState(false);
+  const [isExtractingIg, setIsExtractingIg] = useState(false);
+  const [igExtractResultMeta, setIgExtractResultMeta] = useState<{
+    sourceUrl: string;
+    author?: string;
+    caption?: string;
+    warnings?: string[];
+  } | null>(null);
+  const [showCapturedCaption, setShowCapturedCaption] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -346,6 +359,191 @@ export function CompetitionForm({ onSuccess, initialData }: { onSuccess: () => v
     return compressImageSourceToBase64(file);
   };
 
+  const sanitizeIsoDate = (val: unknown): string => {
+    const str = String(val || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+    const prefix = str.match(/^(\d{4}-\d{2}-\d{2})/);
+    return prefix ? prefix[1] : '';
+  };
+
+  const applyExtractedCompetitionData = (parsedData: any) => {
+    if (!parsedData || typeof parsedData !== 'object') return;
+
+    if (typeof parsedData.title === 'string' && parsedData.title.trim()) {
+      form.setValue('title', parsedData.title.trim());
+    }
+
+    let mappedFields: string[] = [];
+    if (Array.isArray(parsedData.field)) {
+      mappedFields = parsedData.field.filter((f: string) => PREDEFINED_FIELDS.includes(f));
+    } else if (typeof parsedData.field === 'string' && PREDEFINED_FIELDS.includes(parsedData.field)) {
+      mappedFields = [parsedData.field];
+    }
+    if (mappedFields.length > 0) {
+      form.setValue('field', mappedFields);
+    }
+
+    form.setValue(
+      'type',
+      parsedData.type === 'Luring' ? 'Luring' : parsedData.type === 'Hybrid' ? 'Hybrid' : 'Daring'
+    );
+
+    const safeDeadline = sanitizeIsoDate(parsedData.registrationDeadline);
+    if (safeDeadline) {
+      form.setValue('registrationDeadline', safeDeadline);
+    }
+
+    if (parsedData.fee !== undefined && parsedData.fee !== null) {
+      const feeNum = Number(parsedData.fee);
+      form.setValue('fee', Number.isFinite(feeNum) && feeNum >= 0 ? feeNum : 0);
+    }
+
+    if (typeof parsedData.location === 'string') {
+      form.setValue('location', parsedData.location.trim());
+    }
+    if (typeof parsedData.guidebookUrl === 'string' && parsedData.guidebookUrl.trim()) {
+      form.setValue('guidebookUrl', parsedData.guidebookUrl.trim());
+    }
+    if (typeof parsedData.description === 'string') {
+      form.setValue('description', parsedData.description.trim());
+    }
+
+    if (Array.isArray(parsedData.rounds) && parsedData.rounds.length > 0) {
+      const validRounds = parsedData.rounds
+        .map((r: any) => ({
+          name: String(r?.name || '').trim(),
+          date: sanitizeIsoDate(r?.date),
+        }))
+        .filter((r: { name: string; date: string }) => r.name || r.date);
+
+      if (validRounds.length > 0) {
+        const existingRoundsCount = form.getValues('rounds').length;
+        for (let i = existingRoundsCount - 1; i >= 0; i--) {
+          remove(i);
+        }
+        validRounds.forEach((r: { name: string; date: string }) => {
+          append({ name: r.name, date: r.date });
+        });
+      }
+    }
+  };
+
+  const handleExtractInstagram = async () => {
+    const trimmedUrl = instagramUrl.trim();
+    if (!trimmedUrl) {
+      toast.info('Tempel link postingan atau reel Instagram terlebih dahulu.');
+      return;
+    }
+
+    const currentPosterUrl = form.getValues('posterUrl')?.trim();
+    let fallbackImageBase64 = '';
+    if (selectedFile) {
+      try {
+        fallbackImageBase64 = await getCompressedBase64(selectedFile);
+      } catch {
+        // ignore fallback read error
+      }
+    } else if (currentPosterUrl && currentPosterUrl.startsWith('data:image/')) {
+      fallbackImageBase64 = currentPosterUrl;
+    }
+
+    setIsExtractingIg(true);
+    toast.loading('1/2 Mengambil sampel gambar & caption dari Instagram...', { id: 'ig-extract' });
+
+    try {
+      const response = await fetch('/api/extract-instagram', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          instagramUrl: trimmedUrl,
+          captionOverride: instagramCaptionOverride.trim() || undefined,
+          fallbackImageBase64: fallbackImageBase64 || undefined,
+        }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        const errObj: any = new Error(errorData.error || 'Gagal mengambil data dari link Instagram');
+        errObj.code = errorData.code;
+        errObj.status = response.status;
+        throw errObj;
+      }
+
+      toast.loading('2/2 Menganalisis poster & caption ke kolom lomba...', { id: 'ig-extract' });
+      const result = await response.json();
+
+      if (typeof result.posterBase64 === 'string' && result.posterBase64.startsWith('data:image/')) {
+        try {
+          const compressedPoster = await compressImageSourceToBase64(result.posterBase64);
+          setSelectedFile(null);
+          form.setValue('posterUrl', compressedPoster);
+          setPreviewUrl(compressedPoster);
+        } catch {
+          setSelectedFile(null);
+          form.setValue('posterUrl', result.posterBase64);
+          setPreviewUrl(result.posterBase64);
+        }
+      }
+
+      applyExtractedCompetitionData(result.extracted);
+
+      setIgExtractResultMeta({
+        sourceUrl: result.sourceUrl || trimmedUrl,
+        author: result.author || '',
+        caption: result.caption || '',
+        warnings: Array.isArray(result.warnings) ? result.warnings : [],
+      });
+      setShowCapturedCaption(false);
+
+      if (Array.isArray(result.warnings) && result.warnings.length > 0) {
+        setShowInstagramCaptionInput(true);
+        toast.success('Data lomba terisi! Sebagian info IG terbatas, silakan cek catatan & form.', {
+          id: 'ig-extract',
+          duration: 6000,
+        });
+      } else {
+        toast.success('Sampel poster & data lomba dari Instagram berhasil diisi otomatis!', {
+          id: 'ig-extract',
+          duration: 5000,
+        });
+      }
+    } catch (err: any) {
+      toast.dismiss('ig-extract');
+      console.warn('Instagram Extract Notice:', err?.message);
+
+      if (err?.code === 'IG_EXTRACTION_BLOCKED' || err?.status === 422) {
+        setShowInstagramCaptionInput(true);
+        toast.error(err.message, { duration: 8000 });
+        return;
+      }
+
+      const isRecoverableGeminiError =
+        err?.code === 'PROJECT_DENIED_ACCESS' ||
+        err?.code === 'CREDITS_DEPLETED' ||
+        err?.status === 402 ||
+        err?.status === 403 ||
+        err?.message?.includes('denied access') ||
+        err?.message?.includes('Saldo kredit') ||
+        err?.message?.includes('habis');
+
+      if (isRecoverableGeminiError) {
+        toast.error(err.message || 'Koneksi AI mengalami pembatasan kuota/akses.', {
+          duration: 9000,
+          action: {
+            label: 'Buka Bantuan AI',
+            onClick: () => setIsManualAiOpen(true),
+          },
+        });
+        if (previewUrl) setManualPosterInput(previewUrl);
+        setIsManualAiOpen(true);
+      } else {
+        toast.error(err?.message || 'Gagal mengekstrak postingan Instagram', { duration: 6000 });
+      }
+    } finally {
+      setIsExtractingIg(false);
+    }
+  };
+
   const handleGenerateAI = async () => {
     const currentPosterUrl = form.getValues('posterUrl')?.trim();
     const hasPastedBase64 = Boolean(currentPosterUrl && currentPosterUrl.startsWith('data:image/'));
@@ -382,30 +580,7 @@ export function CompetitionForm({ onSuccess, initialData }: { onSuccess: () => v
       }
 
       const parsedData = await response.json();
-      
-      form.setValue('title', parsedData.title || '');
-      let mappedFields: string[] = [];
-      if (Array.isArray(parsedData.field)) {
-        mappedFields = parsedData.field;
-      } else if (typeof parsedData.field === 'string') {
-        mappedFields = [parsedData.field];
-      }
-      form.setValue('field', mappedFields);
-      form.setValue('type', parsedData.type === 'Luring' ? 'Luring' : parsedData.type === 'Hybrid' ? 'Hybrid' : 'Daring');
-      if (parsedData.registrationDeadline) form.setValue('registrationDeadline', parsedData.registrationDeadline);
-      form.setValue('fee', typeof parsedData.fee === 'number' ? parsedData.fee : 0);
-      form.setValue('location', parsedData.location || '');
-      form.setValue('description', parsedData.description || '');
-      
-      if (parsedData.rounds && Array.isArray(parsedData.rounds) && parsedData.rounds.length > 0) {
-        const existingRoundsCount = form.getValues('rounds').length;
-        for (let i = existingRoundsCount - 1; i >= 0; i--) {
-          remove(i);
-        }
-        parsedData.rounds.forEach((r: any) => {
-          append({ name: r.name || '', date: r.date || '' });
-        });
-      }
+      applyExtractedCompetitionData(parsedData);
 
       toast.success('Informasi poster berhasil diekstrak otomatis! Silakan periksa formulir.');
     } catch (err: any) {
@@ -511,8 +686,125 @@ export function CompetitionForm({ onSuccess, initialData }: { onSuccess: () => v
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => handleDropImage(e, 'form')}
         >
+          {/* Quick Instagram Link Importer */}
+          <div className="pb-4 mb-4 border-b border-border/70 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label htmlFor="instagram-link-input" className="font-semibold flex items-center gap-1.5 text-sm">
+                <Link2 className="h-4 w-4 text-indigo-600 shrink-0" />
+                <span>Input Cepat dari Link Instagram</span>
+              </Label>
+              <span className="text-[11px] text-muted-foreground">
+                Tempel link postingan/reel IG → otomatis ambil gambar &amp; analisis isi lomba
+              </span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Input
+                id="instagram-link-input"
+                type="url"
+                value={instagramUrl}
+                onChange={(e) => setInstagramUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleExtractInstagram();
+                  }
+                }}
+                placeholder="https://www.instagram.com/p/xxxxx/ atau https://www.instagram.com/reel/xxxxx/"
+                disabled={isExtractingIg || isGenerating || submitting}
+                className="flex-1 bg-background text-sm"
+              />
+              <Button
+                type="button"
+                onClick={handleExtractInstagram}
+                disabled={isExtractingIg || isGenerating || submitting}
+                className="bg-indigo-600 hover:bg-indigo-700 text-white whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {isExtractingIg ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    Mengambil &amp; Analisis...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="mr-2 h-4 w-4" />
+                    Ambil &amp; Analisis IG
+                  </>
+                )}
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowInstagramCaptionInput((prev) => !prev)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                {showInstagramCaptionInput ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                <span>Tambah / tempel caption manual (opsional jika caption IG dibatasi)</span>
+              </button>
+
+              {igExtractResultMeta && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+                    <Check className="h-3.5 w-3.5" />
+                    {igExtractResultMeta.author ? `Dari @${igExtractResultMeta.author}` : 'IG berhasil dianalisis'}
+                  </span>
+                  {igExtractResultMeta.caption && (
+                    <button
+                      type="button"
+                      onClick={() => setShowCapturedCaption((prev) => !prev)}
+                      className="text-indigo-600 hover:underline font-medium cursor-pointer"
+                    >
+                      {showCapturedCaption ? 'Tutup Caption' : 'Lihat Caption Terambil'}
+                    </button>
+                  )}
+                  <a
+                    href={igExtractResultMeta.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
+                  >
+                    <span>Buka Post</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              )}
+            </div>
+
+            {showInstagramCaptionInput && (
+              <div className="pt-1 space-y-1">
+                <Textarea
+                  rows={3}
+                  value={instagramCaptionOverride}
+                  onChange={(e) => setInstagramCaptionOverride(e.target.value)}
+                  placeholder="Opsional: tempel caption postingan IG di sini jika akun privat atau caption panjang terpotong, lalu klik 'Ambil & Analisis IG' lagi..."
+                  disabled={isExtractingIg || submitting}
+                  className="bg-background text-xs"
+                />
+              </div>
+            )}
+
+            {igExtractResultMeta?.warnings && igExtractResultMeta.warnings.length > 0 && (
+              <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  {igExtractResultMeta.warnings.map((w, idx) => (
+                    <p key={idx}>{w}</p>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {showCapturedCaption && igExtractResultMeta?.caption && (
+              <div className="rounded-md border bg-background p-2.5 text-xs text-muted-foreground whitespace-pre-wrap max-h-36 overflow-y-auto">
+                {igExtractResultMeta.caption}
+              </div>
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <Label className="font-semibold">Upload / Tempel Gambar Poster &amp; Generate Form (AI)</Label>
+            <Label className="font-semibold">Atau Upload / Tempel Gambar Poster &amp; Generate Form (AI)</Label>
             <span className="text-[11px] text-muted-foreground">
               Tips: Bisa langsung <strong>Ctrl+V</strong> gambar poster atau drag &amp; drop ke sini tanpa simpan file
             </span>
@@ -942,7 +1234,7 @@ export function CompetitionForm({ onSuccess, initialData }: { onSuccess: () => v
           </div>
           
           <div className="flex justify-end">
-            <Button type="submit" disabled={submitting || isGenerating}>
+            <Button type="submit" disabled={submitting || isGenerating || isExtractingIg}>
               {submitting ? 'Menyimpan...' : (initialData ? 'Perbarui Lomba' : 'Simpan Lomba ke Katalog')}
             </Button>
           </div>
