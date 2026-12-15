@@ -14,10 +14,21 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../../components/ui/dialog';
 import { Checkbox } from '../../components/ui/checkbox';
 import { Switch } from '../../components/ui/switch';
-import { Search, CheckCircle2, XCircle, Eye, Download, UserPlus } from 'lucide-react';
+import { Search, CheckCircle2, XCircle, Eye, Download, UserPlus, Check, X } from 'lucide-react';
 import { toast } from "sonner";
 import { safeFormatDate, isRawId, getFriendlyDisplayName } from "../../lib/utils";
 
+
+interface GodModeStudentOption {
+  id: string;
+  userId: string;
+  fullName: string;
+  grade: string;
+  osnField: string;
+  email: string;
+  role: string;
+  hasProfile: boolean;
+}
 
 export function RegistrationApprovals() {
   const { userRole } = useAuth();
@@ -41,26 +52,107 @@ export function RegistrationApprovals() {
 
   // God Mode state
   const [isGodModeOpen, setIsGodModeOpen] = useState(false);
-  const [allStudents, setAllStudents] = useState<Student[]>([]);
+  const [allStudents, setAllStudents] = useState<GodModeStudentOption[]>([]);
+  const [gmLoadingStudents, setGmLoadingStudents] = useState(false);
   const [gmSelectedStudent, setGmSelectedStudent] = useState<string>('');
   const [gmSelectedCompetition, setGmSelectedCompetition] = useState<string>('');
+  const [gmStudentSearch, setGmStudentSearch] = useState<string>('');
+  const [gmCompSearch, setGmCompSearch] = useState<string>('');
+  const [gmIncludeClosedComps, setGmIncludeClosedComps] = useState<boolean>(false);
   const [gmSubmitting, setGmSubmitting] = useState(false);
 
   const openGodMode = async () => {
+    setGmStudentSearch('');
+    setGmCompSearch('');
+    setGmSelectedStudent('');
+    setGmSelectedCompetition('');
+    setGmIncludeClosedComps(false);
     setIsGodModeOpen(true);
+    setGmLoadingStudents(true);
     try {
-      const studentsData = await getAllStudents();
-      // Ensure strict uniqueness by userId or id
-      const uniqueMap = new Map<string, Student>();
+      const [usersSnap, studentsData] = await Promise.all([
+        getDocs(query(collection(db, 'users'))),
+        getAllStudents(),
+      ]);
+
+      const profileMap = new Map<string, Student>();
       studentsData.forEach(s => {
         const key = s.userId || s.id;
-        if (!uniqueMap.has(key)) {
-          uniqueMap.set(key, s);
+        if (key && !profileMap.has(key)) {
+          profileMap.set(key, s);
         }
       });
-      setAllStudents(Array.from(uniqueMap.values()));
-    } catch (error) {
-      toast.error('Gagal mengambil data siswa');
+
+      const userDataMap = new Map<string, { role: string; name?: string; email?: string }>();
+      usersSnap.docs.forEach(d => {
+        const data = d.data() as { role?: string; name?: string; email?: string };
+        userDataMap.set(d.id, {
+          role: String(data.role || UserRole.STUDENT).toUpperCase(),
+          name: data.name,
+          email: data.email,
+        });
+      });
+
+      const allowedRoles =
+        userRole === UserRole.ADMIN_SOS
+          ? new Set<string>([UserRole.SOS])
+          : userRole === UserRole.ADMIN_STUDENT
+            ? new Set<string>([UserRole.STUDENT])
+            : new Set<string>([UserRole.SOS, UserRole.STUDENT]);
+
+      const mergedMap = new Map<string, GodModeStudentOption>();
+
+      // 1. Include all student accounts from `users` (even if they haven't completed `students` profile)
+      userDataMap.forEach((u, uid) => {
+        if (!allowedRoles.has(u.role)) return;
+        const profile = profileMap.get(uid);
+        const fullName = getFriendlyDisplayName(
+          profile?.fullName?.trim() || u.name,
+          profile?.semestaEmail || profile?.activeEmail || u.email,
+          'Belum isi profil'
+        );
+        mergedMap.set(uid, {
+          id: profile?.id || uid,
+          userId: uid,
+          fullName,
+          grade: profile?.grade || '-',
+          osnField: profile?.osnField || '-',
+          email: profile?.semestaEmail || profile?.activeEmail || u.email || '',
+          role: u.role,
+          hasProfile: Boolean(profile),
+        });
+      });
+
+      // 2. Include any `students` docs not present in `users` (skipping non-student admin/parent/teacher accounts)
+      profileMap.forEach((profile, key) => {
+        if (mergedMap.has(key)) return;
+        const knownUser = userDataMap.get(key);
+        if (knownUser && !allowedRoles.has(knownUser.role)) return;
+        if (!knownUser && userRole === UserRole.ADMIN_STUDENT) return;
+
+        const fullName = getFriendlyDisplayName(
+          profile.fullName,
+          profile.semestaEmail || profile.activeEmail,
+          'Siswa'
+        );
+        mergedMap.set(key, {
+          id: profile.id || key,
+          userId: key,
+          fullName,
+          grade: profile.grade || '-',
+          osnField: profile.osnField || '-',
+          email: profile.semestaEmail || profile.activeEmail || '',
+          role: knownUser?.role || UserRole.SOS,
+          hasProfile: true,
+        });
+      });
+
+      setAllStudents(Array.from(mergedMap.values()));
+    } catch (error: any) {
+      console.error('Error loading God Mode students:', error);
+      toast.error(error?.message ? `Gagal mengambil data siswa: ${error.message}` : 'Gagal mengambil data siswa');
+    } finally {
+      setGmLoadingStudents(false);
     }
   };
 
@@ -70,7 +162,7 @@ export function RegistrationApprovals() {
       return;
     }
     
-    const student = allStudents.find(s => s.userId === gmSelectedStudent);
+    const student = allStudents.find(s => s.userId === gmSelectedStudent || s.id === gmSelectedStudent);
     const competition = competitions.find(c => c.id === gmSelectedCompetition);
     
     if (!student || !competition) {
@@ -78,27 +170,45 @@ export function RegistrationApprovals() {
       return;
     }
 
+    const targetStudentId = student.userId || student.id;
+    const existingReg = registrations.find(
+      r => r.studentId === targetStudentId && r.competitionId === competition.id
+    );
+    if (existingReg && existingReg.status === RegistrationStatus.APPROVED) {
+      toast.error('Siswa sudah terdaftar dan disetujui pada lomba ini');
+      return;
+    }
+
     setGmSubmitting(true);
     try {
-      const newRegId = `reg_${Date.now()}_${student.userId}`;
-      await applyForCompetition(newRegId, {
-        studentId: student.userId,
-        studentName: student.fullName || 'Siswa',
-        competitionId: competition.id,
-        competitionTitle: competition.title,
-        status: RegistrationStatus.APPROVED, // auto approved
-        createdAt: Date.now(),
-        updatedAt: Date.now()
-      });
-      
-      toast.success('Siswa berhasil ditambahkan ke lomba!');
+      if (existingReg) {
+        await updateRegistrationStatus(existingReg.id, RegistrationStatus.APPROVED);
+        toast.success('Pendaftaran siswa yang sudah ada berhasil disetujui!');
+      } else {
+        const safeStudentKey = targetStudentId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80) || 'student';
+        const newRegId = `reg_${Date.now()}_${safeStudentKey}`;
+        await applyForCompetition(newRegId, {
+          studentId: targetStudentId,
+          studentName: student.fullName || 'Siswa',
+          competitionId: competition.id,
+          competitionTitle: competition.title,
+          status: RegistrationStatus.APPROVED, // auto approved
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        });
+        toast.success('Siswa berhasil ditambahkan ke lomba!');
+      }
+
+      if (!isRoleLocked && roleFilter !== 'ALL' && student.role !== roleFilter) {
+        setRoleFilter('ALL');
+      }
       setIsGodModeOpen(false);
       setGmSelectedStudent('');
       setGmSelectedCompetition('');
-      loadData();
-    } catch (error) {
-      console.error(error);
-      toast.error('Gagal mendaftarkan siswa');
+      await loadData();
+    } catch (error: any) {
+      console.error('God Mode submit failed:', error);
+      toast.error(error?.message ? `Gagal mendaftarkan siswa: ${error.message}` : 'Gagal mendaftarkan siswa');
     } finally {
       setGmSubmitting(false);
     }
@@ -290,19 +400,52 @@ export function RegistrationApprovals() {
     return comp?.title || 'Semua Lomba';
   }, [competitionFilter, competitions]);
 
-  const selectedGmStudentLabel = useMemo(() => {
-    if (!gmSelectedStudent) return '-- Pilih Siswa --';
-    const s = allStudents.find(st => (st.userId || st.id) === gmSelectedStudent);
-    if (!s) return '-- Pilih Siswa --';
-    const cleanName = getFriendlyDisplayName(s.fullName, undefined, 'Siswa');
-    return `${cleanName} (${s.grade || '-'}) - ${s.osnField || '-'}`;
+  const sortedFilteredGmStudents = useMemo(() => {
+    const q = gmStudentSearch.trim().toLowerCase();
+    return [...allStudents]
+      .sort((a, b) => a.fullName.localeCompare(b.fullName, 'id'))
+      .filter((s) => {
+        if (!q) return true;
+        const name = s.fullName.toLowerCase();
+        const grade = (s.grade || '').toLowerCase();
+        const field = (s.osnField || '').toLowerCase();
+        const email = (s.email || '').toLowerCase();
+        const roleLabel = s.role === UserRole.SOS ? 'sos' : 'reguler';
+        return name.includes(q) || grade.includes(q) || field.includes(q) || email.includes(q) || roleLabel.includes(q);
+      });
+  }, [allStudents, gmStudentSearch]);
+
+  const sortedFilteredGmCompetitions = useMemo(() => {
+    const q = gmCompSearch.trim().toLowerCase();
+    return [...competitions]
+      .filter((c) => gmIncludeClosedComps || c.status === CompetitionStatus.OPEN)
+      .sort((a, b) => (a.title || '').localeCompare(b.title || '', 'id'))
+      .filter((c) => {
+        if (!q) return true;
+        const title = (c.title || '').toLowerCase();
+        const location = (c.location || '').toLowerCase();
+        const fields = (c.field || []).join(' ').toLowerCase();
+        const typeStr = (c.type || '').toLowerCase();
+        return title.includes(q) || location.includes(q) || fields.includes(q) || typeStr.includes(q);
+      });
+  }, [competitions, gmCompSearch, gmIncludeClosedComps]);
+
+  const selectedGmStudentObj = useMemo(() => {
+    if (!gmSelectedStudent) return null;
+    return allStudents.find(st => (st.userId || st.id) === gmSelectedStudent) || null;
   }, [gmSelectedStudent, allStudents]);
 
-  const selectedGmCompLabel = useMemo(() => {
-    if (!gmSelectedCompetition) return '-- Pilih Lomba --';
-    const c = competitions.find(comp => comp.id === gmSelectedCompetition);
-    return c?.title || '-- Pilih Lomba --';
+  const selectedGmCompObj = useMemo(() => {
+    if (!gmSelectedCompetition) return null;
+    return competitions.find(comp => comp.id === gmSelectedCompetition) || null;
   }, [gmSelectedCompetition, competitions]);
+
+  const existingGmRegistration = useMemo(() => {
+    if (!gmSelectedStudent || !gmSelectedCompetition) return null;
+    return registrations.find(
+      r => r.studentId === gmSelectedStudent && r.competitionId === gmSelectedCompetition
+    ) || null;
+  }, [registrations, gmSelectedStudent, gmSelectedCompetition]);
 
   return (
     <div className="space-y-6">
@@ -319,7 +462,7 @@ export function RegistrationApprovals() {
                   {roleFilter === 'SOS' ? 'Hanya Siswa SOS (Default)' : roleFilter === 'STUDENT' ? 'Hanya Siswa Reguler' : 'Semua Siswa'}
                 </SelectValue>
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="w-auto min-w-[210px] max-h-72">
                 <SelectItem value="SOS">Hanya Siswa SOS (Default)</SelectItem>
                 <SelectItem value="ALL">Semua Siswa</SelectItem>
                 <SelectItem value="STUDENT">Hanya Siswa Reguler</SelectItem>
@@ -332,12 +475,12 @@ export function RegistrationApprovals() {
           )}
 
           <Select value={competitionFilter} onValueChange={setCompetitionFilter}>
-            <SelectTrigger className="w-full sm:w-[180px]">
+            <SelectTrigger className="w-full sm:w-[200px]">
               <SelectValue placeholder="Semua Lomba">
                 {selectedCompetitionLabel}
               </SelectValue>
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="w-auto min-w-[240px] max-w-[380px] max-h-72">
               <SelectItem value="ALL">Semua Lomba</SelectItem>
               {competitions.map(c => (
                 <SelectItem key={c.id} value={c.id}>{c.title}</SelectItem>
@@ -566,58 +709,246 @@ export function RegistrationApprovals() {
 
       {/* God Mode Dialog */}
       <Dialog open={isGodModeOpen} onOpenChange={setIsGodModeOpen}>
-        <DialogContent className="sm:max-w-[500px]">
+        <DialogContent className="sm:max-w-[600px] max-h-[90vh] flex flex-col">
           <DialogHeader>
-            <DialogTitle>God Mode: Tambahkan Siswa ke Lomba</DialogTitle>
+            <DialogTitle>Tambahkan Siswa ke Lomba</DialogTitle>
+            <p className="text-xs text-muted-foreground">
+              Pendaftaran yang ditambahkan admin langsung berstatus disetujui.
+            </p>
           </DialogHeader>
-          <div className="space-y-6 py-4">
+
+          <div className="space-y-5 py-2 overflow-y-auto pr-1">
+            {/* Picker 1: Siswa */}
             <div className="space-y-2">
-              <label className="text-sm font-medium">Pilih Siswa</label>
-              <Select value={gmSelectedStudent} onValueChange={setGmSelectedStudent}>
-                <SelectTrigger>
-                  <SelectValue placeholder="-- Pilih Siswa --">
-                    {selectedGmStudentLabel}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {allStudents.map(s => {
-                    const cleanName = getFriendlyDisplayName(s.fullName, undefined, 'Siswa');
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-sm font-medium text-foreground">1. Pilih Siswa</label>
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {sortedFilteredGmStudents.length} dari {allStudents.length} siswa
+                </span>
+              </div>
+
+              {selectedGmStudentObj && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-sm">
+                  <div className="min-w-0">
+                    <div className="font-medium text-indigo-950 break-words">
+                      {selectedGmStudentObj.fullName}
+                    </div>
+                    <div className="text-xs text-indigo-800/80">
+                      Kelas {selectedGmStudentObj.grade || '-'} · {selectedGmStudentObj.osnField || 'Umum'} · {selectedGmStudentObj.role === UserRole.SOS ? 'SOS' : 'Reguler'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setGmSelectedStudent('')}
+                    className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap"
+                  >
+                    Ganti
+                  </button>
+                </div>
+              )}
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Cari nama siswa, email, kelas (mis. 10B), atau bidang OSN..."
+                  className="pl-8 pr-8"
+                  value={gmStudentSearch}
+                  onChange={(e) => setGmStudentSearch(e.target.value)}
+                />
+                {gmStudentSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setGmStudentSearch('')}
+                    className="absolute right-2 top-2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                    aria-label="Hapus pencarian siswa"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+
+              <div className="max-h-48 overflow-y-auto rounded-lg border bg-background divide-y divide-border">
+                {gmLoadingStudents ? (
+                  <div className="p-4 text-center text-sm text-muted-foreground">
+                    Memuat daftar siswa...
+                  </div>
+                ) : sortedFilteredGmStudents.length === 0 ? (
+                  <div className="p-4 text-center text-sm text-muted-foreground">
+                    Tidak ada siswa yang cocok dengan pencarian.
+                  </div>
+                ) : (
+                  sortedFilteredGmStudents.map((s) => {
+                    const id = s.userId;
+                    const isSelected = gmSelectedStudent === id;
+                    const existingForComp = gmSelectedCompetition
+                      ? registrations.find(r => r.studentId === id && r.competitionId === gmSelectedCompetition)
+                      : undefined;
                     return (
-                      <SelectItem key={s.userId || s.id} value={s.userId || s.id}>
-                        {cleanName} ({s.grade || '-'}) - {s.osnField || '-'}
-                      </SelectItem>
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setGmSelectedStudent(id)}
+                        className={`w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                          isSelected
+                            ? 'bg-indigo-50 text-indigo-950'
+                            : 'hover:bg-muted/50 text-foreground'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-medium leading-snug break-words">
+                            {s.fullName}
+                          </div>
+                          <div className="text-xs text-muted-foreground mt-0.5">
+                            Kelas {s.grade || '-'} · {s.osnField || '-'} · {s.role === UserRole.SOS ? 'SOS' : 'Reguler'}
+                            {!s.hasProfile && (
+                              <span className="text-slate-500"> · Profil belum dilengkapi</span>
+                            )}
+                            {existingForComp && (
+                              <span className="text-amber-700 font-medium"> · Sudah terdaftar ({existingForComp.status})</span>
+                            )}
+                          </div>
+                        </div>
+                        {isSelected && (
+                          <Check className="h-4 w-4 shrink-0 text-indigo-600" />
+                        )}
+                      </button>
                     );
-                  })}
-                </SelectContent>
-              </Select>
+                  })
+                )}
+              </div>
             </div>
 
+            {/* Picker 2: Lomba */}
             <div className="space-y-2">
-              <label className="text-sm font-medium">Pilih Lomba Aktif</label>
-              <Select value={gmSelectedCompetition} onValueChange={setGmSelectedCompetition}>
-                <SelectTrigger>
-                  <SelectValue placeholder="-- Pilih Lomba --">
-                    {selectedGmCompLabel}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {competitions
-                    .filter(c => c.status === CompetitionStatus.OPEN)
-                    .map(c => (
-                      <SelectItem key={c.id} value={c.id}>
-                        {c.title}
-                      </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-sm font-medium text-foreground">2. Pilih Lomba</label>
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
+                  <Checkbox
+                    checked={gmIncludeClosedComps}
+                    onCheckedChange={(checked) => setGmIncludeClosedComps(checked === true)}
+                  />
+                  <span>Sertakan lomba non-aktif</span>
+                </label>
+              </div>
+
+              {selectedGmCompObj && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-sm">
+                  <div className="min-w-0">
+                    <div className="font-medium text-indigo-950 break-words leading-snug">
+                      {selectedGmCompObj.title}
+                    </div>
+                    <div className="text-xs text-indigo-800/80 mt-0.5">
+                      {(selectedGmCompObj.field || []).join(', ') || 'Umum'} · {selectedGmCompObj.type}{selectedGmCompObj.location ? ` (${selectedGmCompObj.location})` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setGmSelectedCompetition('')}
+                    className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 whitespace-nowrap"
+                  >
+                    Ganti
+                  </button>
+                </div>
+              )}
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Cari nama lomba, bidang, atau lokasi..."
+                  className="pl-8 pr-8"
+                  value={gmCompSearch}
+                  onChange={(e) => setGmCompSearch(e.target.value)}
+                />
+                {gmCompSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setGmCompSearch('')}
+                    className="absolute right-2 top-2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                    aria-label="Hapus pencarian lomba"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+
+              <div className="max-h-48 overflow-y-auto rounded-lg border bg-background divide-y divide-border">
+                {sortedFilteredGmCompetitions.length === 0 ? (
+                  <div className="p-4 text-center text-sm text-muted-foreground">
+                    Tidak ada lomba yang sesuai.
+                  </div>
+                ) : (
+                  sortedFilteredGmCompetitions.map((c) => {
+                    const isSelected = gmSelectedCompetition === c.id;
+                    const alreadyInCompForStudent = Boolean(
+                      gmSelectedStudent &&
+                      registrations.some(r => r.studentId === gmSelectedStudent && r.competitionId === c.id)
+                    );
+                    const deadlineStr = c.registrationDeadline ? safeFormatDate(c.registrationDeadline, { day: '2-digit', month: 'short', year: 'numeric' }) : '-';
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setGmSelectedCompetition(c.id)}
+                        className={`w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-3 transition-colors ${
+                          isSelected
+                            ? 'bg-indigo-50 text-indigo-950'
+                            : 'hover:bg-muted/50 text-foreground'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-medium leading-snug break-words">
+                            {c.title}
+                          </div>
+                          <div className="text-xs text-muted-foreground mt-0.5">
+                            {(c.field || []).join(', ') || 'Umum'} · {c.type}{c.location ? ` (${c.location})` : ''} · Batas {deadlineStr}
+                            {c.status !== CompetitionStatus.OPEN && (
+                              <span className="text-slate-500"> · {c.status}</span>
+                            )}
+                            {alreadyInCompForStudent && (
+                              <span className="text-amber-700 font-medium"> · Sudah terdaftar</span>
+                            )}
+                          </div>
+                        </div>
+                        {isSelected && (
+                          <Check className="h-4 w-4 shrink-0 text-indigo-600" />
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
             </div>
+
+            {existingGmRegistration && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                {existingGmRegistration.status === RegistrationStatus.APPROVED ? (
+                  <>Siswa ini sudah terdaftar dan berstatus <strong>APPROVED</strong> pada lomba tersebut.</>
+                ) : (
+                  <>Siswa ini memiliki pendaftaran berstatus <strong>{existingGmRegistration.status}</strong> pada lomba ini. Klik tombol di bawah untuk langsung menyetujuinya.</>
+                )}
+              </div>
+            )}
           </div>
-          <DialogFooter>
+
+          <DialogFooter className="pt-2 border-t">
             <Button variant="outline" onClick={() => setIsGodModeOpen(false)} disabled={gmSubmitting}>
               Batal
             </Button>
-            <Button onClick={handleGodModeSubmit} disabled={gmSubmitting} className="bg-indigo-600 hover:bg-indigo-700 text-white">
-              {gmSubmitting ? 'Memproses...' : 'Tambahkan'}
+            <Button
+              onClick={handleGodModeSubmit}
+              disabled={
+                gmSubmitting ||
+                !gmSelectedStudent ||
+                !gmSelectedCompetition ||
+                existingGmRegistration?.status === RegistrationStatus.APPROVED
+              }
+              className="bg-indigo-600 hover:bg-indigo-700 text-white"
+            >
+              {gmSubmitting
+                ? 'Memproses...'
+                : existingGmRegistration && existingGmRegistration.status !== RegistrationStatus.APPROVED
+                  ? 'Setujui Pendaftaran'
+                  : 'Tambahkan'}
             </Button>
           </DialogFooter>
         </DialogContent>
