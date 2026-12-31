@@ -12,7 +12,8 @@ import {
   Trophy,
   Laptop,
   UserCheck,
-  Award
+  Award,
+  PlayCircle
 } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 import { UserRole } from '../../types/auth';
@@ -29,6 +30,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
 
   const navItems = [
     // SEMUA ROLE
+    { name: 'Recap 2026', icon: PlayCircle, path: '/recap-2026', roles: [UserRole.SOS, UserRole.STUDENT, UserRole.PARENT, UserRole.ADMIN, UserRole.ADMIN_SOS, UserRole.ADMIN_STUDENT, UserRole.MANAGEMENT] },
     { name: 'Home', icon: CalendarDays, path: '/home', roles: [UserRole.SOS, UserRole.STUDENT, UserRole.ADMIN, UserRole.ADMIN_SOS, UserRole.ADMIN_STUDENT, UserRole.MANAGEMENT] },
     { name: 'Dashboard Analitik', icon: BarChart, path: '/analytics', roles: [UserRole.ADMIN, UserRole.ADMIN_SOS, UserRole.ADMIN_STUDENT, UserRole.MANAGEMENT] },
     { name: 'Leaderboard', icon: Trophy, path: '/leaderboard', roles: [UserRole.SOS, UserRole.STUDENT, UserRole.ADMIN, UserRole.ADMIN_SOS, UserRole.ADMIN_STUDENT, UserRole.MANAGEMENT] },
@@ -82,21 +84,31 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
         </div>
         <div className="flex-1 overflow-auto py-4">
           <nav className="grid gap-1 px-2">
-            {filteredNavItems.map((item) => (
-              <Link
-                key={item.path}
-                to={item.path}
-                className={cn(
-                  buttonVariants({ variant: location.pathname === item.path ? "secondary" : "ghost" }),
-                  "justify-start",
-                  location.pathname === item.path ? "bg-secondary" : ""
-                )}
-                onClick={() => setIsOpen(false)}
-              >
-                <item.icon className="mr-2 h-4 w-4" />
-                {item.name}
-              </Link>
-            ))}
+            {filteredNavItems.map((item) => {
+              const isActive = location.pathname === item.path;
+              const isRecap = item.path === '/recap-2026';
+              return (
+                <Link
+                  key={item.path}
+                  to={item.path}
+                  className={cn(
+                    buttonVariants({ variant: isActive ? "secondary" : "ghost" }),
+                    "justify-start whitespace-nowrap shrink-0",
+                    isActive
+                      ? isRecap
+                        ? "bg-emerald-600 text-white hover:bg-emerald-700 hover:text-white"
+                        : "bg-secondary"
+                      : isRecap
+                        ? "text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 dark:text-emerald-400 dark:hover:bg-emerald-950/40 font-semibold"
+                        : ""
+                  )}
+                  onClick={() => setIsOpen(false)}
+                >
+                  <item.icon className="mr-2 h-4 w-4 shrink-0" />
+                  {item.name}
+                </Link>
+              );
+            })}
           </nav>
         </div>
       </div>

@@ -34,6 +34,7 @@ import { AdminDevicePermits } from './pages/admin/AdminDevicePermits';
 import { ParentsManagement } from './pages/admin/ParentsManagement';
 import { ParentPortal } from './pages/parent/ParentPortal';
 import { AchievementsRecap } from './pages/admin/AchievementsRecap';
+import { Recap2026 } from './pages/Recap2026';
 
 // Komponen helper agar Dashboard melakukan hal yang tepat berdasarkan role
 const RootRedirect = () => {
@@ -61,6 +62,25 @@ export default function App() {
           <Route element={<ProtectedRoute />}>
             <Route element={<MainLayout />}>
               <Route path="/dashboard" element={<RootRedirect />} />
+
+              {/* RECAP 2026 (ALL AUTHENTICATED ROLES) */}
+              <Route
+                element={
+                  <ProtectedRoute
+                    allowedRoles={[
+                      UserRole.SOS,
+                      UserRole.STUDENT,
+                      UserRole.PARENT,
+                      UserRole.ADMIN,
+                      UserRole.ADMIN_SOS,
+                      UserRole.ADMIN_STUDENT,
+                      UserRole.MANAGEMENT,
+                    ]}
+                  />
+                }
+              >
+                <Route path="/recap-2026" element={<Recap2026 />} />
+              </Route>
 
               {/* INTERNAL HOME & LEADERBOARD (NON-PARENT) */}
               <Route element={<ProtectedRoute allowedRoles={[UserRole.SOS, UserRole.STUDENT, UserRole.ADMIN, UserRole.ADMIN_SOS, UserRole.ADMIN_STUDENT, UserRole.MANAGEMENT]} />}>
