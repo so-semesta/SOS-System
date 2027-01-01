@@ -5,7 +5,7 @@ import { Input } from '../ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { Clock, Play, Pause, RotateCcw, X, Timer, Maximize, Minimize } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { UserRole } from '../../types/auth';
+import { UserRole, isParentRole } from '../../types/auth';
 import { useLocation } from 'react-router-dom';
 
 export function TimerWidget() {
@@ -50,9 +50,21 @@ export function TimerWidget() {
     return () => clearInterval(interval);
   }, [pmIsRunning, pmTime]);
 
-  if (userRole !== UserRole.STUDENT) {
+  const allowedRoles = [
+    UserRole.SOS,
+    UserRole.STUDENT,
+    UserRole.ADMIN,
+    UserRole.ADMIN_SOS,
+    UserRole.ADMIN_STUDENT,
+    UserRole.MANAGEMENT,
+  ];
+
+  if (!userRole || isParentRole(userRole) || !allowedRoles.includes(userRole)) {
     return null;
   }
+
+  const isGuidanceRoute =
+    location.pathname === '/guidance' || location.pathname === '/admin/guidance';
 
   const formatTime = (totalSeconds: number) => {
     const m = Math.floor(totalSeconds / 60).toString().padStart(2, '0');
@@ -72,8 +84,11 @@ export function TimerWidget() {
     setPmTime(parseInt(pmCustomMinutes) * 60 || 25 * 60);
   };
 
+  const isAnyRunning = swIsRunning || pmIsRunning;
+  const activeDisplayTime = pmIsRunning ? formatTime(pmTime) : swIsRunning ? formatTime(swTime) : null;
+
   return (
-    <div className={`${isFullscreen ? 'fixed inset-0 z-[100] bg-slate-900 flex items-center justify-center p-4' : `fixed bottom-6 right-6 z-50 flex flex-col items-end ${location.pathname === '/guidance' ? '' : 'hidden'}`}`}>
+    <div className={`${isFullscreen ? 'fixed inset-0 z-[100] bg-slate-900 flex items-center justify-center p-4 print:hidden' : `fixed bottom-6 right-6 z-50 flex flex-col items-end print:hidden ${isGuidanceRoute || isAnyRunning ? '' : 'hidden'}`}`}>
       {isOpen && !isFullscreen && (
         <Card className="mb-4 w-80 shadow-xl border-primary/20 animate-in slide-in-from-bottom-5">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2 border-b bg-slate-50/50 rounded-t-xl">
@@ -222,11 +237,14 @@ export function TimerWidget() {
       
       {!isFullscreen && (
         <Button 
-          size="icon" 
-          className="h-14 w-14 rounded-full shadow-lg hover:shadow-xl transition-all"
+          size={activeDisplayTime ? "default" : "icon"}
+          title="Alat Fokus & Timer"
+          aria-label="Alat Fokus & Timer"
+          className={`${activeDisplayTime ? 'h-12 px-4 rounded-full gap-2 font-mono tabular-nums' : 'h-14 w-14 rounded-full'} shadow-lg hover:shadow-xl transition-all`}
           onClick={() => setIsOpen(!isOpen)}
         >
-          <Clock className="h-6 w-6" />
+          <Clock className={activeDisplayTime ? "h-4 w-4 shrink-0" : "h-6 w-6 shrink-0"} />
+          {activeDisplayTime && <span className="text-sm font-semibold">{activeDisplayTime}</span>}
         </Button>
       )}
     </div>
